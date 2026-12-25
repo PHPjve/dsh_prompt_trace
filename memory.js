@@ -17,6 +17,7 @@ export function recent(rounds, after = 0) {
 }
 
 export const empty = (cutoff = 0) => ({ cutoff, seen:[], count:0, length:0, words:[], tone:[] })
+export const MAX_WORKSPACES = 100
 
 function hash(text) {
   let value = 2166136261
@@ -25,10 +26,36 @@ function hash(text) {
 }
 
 function normalize(state) {
-  if (!state) return empty()
-  if (Array.isArray(state.seen) && Array.isArray(state.words) && Array.isArray(state.tone)) return state
+  if (!state || typeof state !== 'object') return empty()
+  if (Array.isArray(state.seen) && Array.isArray(state.words) && Array.isArray(state.tone)
+    && Number.isFinite(state.cutoff) && Number.isFinite(state.count) && Number.isFinite(state.length)) return state
   return { cutoff:state.cutoff ?? 0, seen:Array.isArray(state.seen) ? state.seen : [], count:state.count ?? 0,
     length:state.length ?? 0, words:Array.isArray(state.words) ? state.words : [], tone:Array.isArray(state.tone) ? state.tone : [] }
+}
+
+export function initialRecord() {
+  return { schemaVersion:2, cutoff:0, global:empty(), workspaces:{} }
+}
+
+/** Upgrade the legacy single-statistics record into a shared baseline. */
+export function normalizeRecord(raw) {
+  if (raw && typeof raw === 'object' && raw.schemaVersion === 2 && raw.global
+    && raw.workspaces && typeof raw.workspaces === 'object' && !Array.isArray(raw.workspaces)) {
+    const cutoff = Number.isFinite(raw.cutoff) ? raw.cutoff : 0
+    const global = normalize(raw.global)
+    const entries = Object.entries(raw.workspaces).filter(([id, state]) => id && state && typeof state === 'object')
+      .map(([id, state]) => [id, normalize(state)])
+    const workspaces = Object.fromEntries(entries)
+    if (global === raw.global && cutoff === raw.cutoff && entries.length === Object.keys(raw.workspaces).length
+      && entries.every(([id, state]) => state === raw.workspaces[id])) return raw
+    return { schemaVersion:2, cutoff, global, workspaces }
+  }
+  if (raw && typeof raw === 'object'
+    && (Array.isArray(raw.words) || Array.isArray(raw.tone) || Array.isArray(raw.seen) || Number.isFinite(raw.count))) {
+    const global = normalize(raw)
+    return { schemaVersion:2, cutoff:global.cutoff, global, workspaces:{} }
+  }
+  return initialRecord()
 }
 
 function extract(lower, tones) {
@@ -42,7 +69,7 @@ function extract(lower, tones) {
     if (run.length <= 6) return add(run)
     for (let i = 0; i + 1 < run.length; i += 2) add(run.slice(i, i + 2))
   }
-  const stripped = lower.replace(fillers, ' ')
+  const stripped = lower.replace(fillers, ' ').replace(/的/g, ' ')
   let run = ''
   const flush = () => { addRun(run); run = '' }
   for (const { segment, isWordLike } of segmenter.segment(stripped)) {
@@ -96,18 +123,121 @@ export function profile(state) {
   return { words:top(current.words,8), tone:top(current.tone,6), typicalChars:Math.round(current.length) }
 }
 
+/** Shared habits are derived from active workspace statistics, not transcripts. */
+function sharedMetrics(record) {
+  const active = Object.values(record.workspaces).filter(state => state.count > 0)
+  if (!active.length) {
+    const shared = profile(record.global)
+    return { ...shared, count:record.global.count }
+  }
+  const wordScores = new Map(), wordSpaces = new Map(), toneScores = new Map()
+  let totalLength = 0, totalMessages = 0
+  for (const state of active) {
+    for (const [term, score] of state.words) {
+      wordScores.set(term, (wordScores.get(term) ?? 0) + score)
+      if (score > 0.95) wordSpaces.set(term, (wordSpaces.get(term) ?? 0) + 1)
+    }
+    for (const [term, score] of state.tone) toneScores.set(term, (toneScores.get(term) ?? 0) + score)
+    totalLength += state.length * state.count
+    totalMessages += state.count
+  }
+  const words = [...wordScores]
+    .filter(([term, score]) => score > 1.05 && (wordSpaces.get(term) ?? 0) >= 2)
+    .sort((a, b) => b[1] - a[1]).map(([term]) => term).slice(0, 8)
+  const tone = [...toneScores]
+    .filter(([, score]) => score > 1.05)
+    .sort((a, b) => b[1] - a[1]).map(([term]) => term).slice(0, 6)
+  return { words, tone, typicalChars:totalMessages ? Math.round(totalLength / totalMessages) : 0, count:totalMessages }
+}
+
+/** Workspace terms come first, shared habits only fill gaps; no transcript is stored. */
+export function memoryView(record, workspaceId = '') {
+  record = normalizeRecord(record)
+  const shared = sharedMetrics(record)
+  if (!workspaceId) {
+    return { words:shared.words, tone:shared.tone, typicalChars:shared.typicalChars, scope:'global', workspaceCount:0 }
+  }
+  const state = record.workspaces[workspaceId]
+  if (!state || state.count === 0) {
+    return { words:shared.words, tone:shared.tone, typicalChars:shared.typicalChars, scope:'shared', workspaceCount:0 }
+  }
+  const local = profile(state)
+  const words = [...local.words, ...shared.words.filter(term => !local.words.includes(term))].slice(0, 8)
+  const tone = [...local.tone, ...shared.tone.filter(term => !local.tone.includes(term))].slice(0, 6)
+  let typicalChars = local.typicalChars
+  if (shared.typicalChars > 0 && state.count < 3) {
+    const sharedWeight = Math.min(shared.count, 20) * 0.4
+    typicalChars = Math.round((state.length * state.count + shared.typicalChars * sharedWeight) / (state.count + sharedWeight))
+  }
+  return { words, tone, typicalChars, scope:'workspace', workspaceCount:state.count }
+}
+
+export function observe(record, rounds, workspaceId = '') {
+  record = normalizeRecord(record)
+  if (!Array.isArray(rounds) || !rounds.length) return record
+  const global = learn(record.global, rounds)
+  let workspaces = record.workspaces
+  let changed = global !== record.global
+  if (workspaceId) {
+    const existing = workspaces[workspaceId]
+    const before = existing ?? empty(record.cutoff)
+    const next = learn(before, rounds)
+    if (next !== before) {
+      changed = true
+      const entries = Object.entries(workspaces).filter(([id]) => id !== workspaceId)
+      entries.push([workspaceId, next])
+      workspaces = Object.fromEntries(entries.slice(-MAX_WORKSPACES))
+    }
+  }
+  return changed ? { ...record, global, workspaces } : record
+}
+
+export function effectiveCutoff(record, workspaceId = '') {
+  record = normalizeRecord(record)
+  return Math.max(record.cutoff, workspaceId ? record.workspaces[workspaceId]?.cutoff ?? 0 : 0)
+}
+
+/** Clear one workspace while retaining other scopes; clearing the last scope resets the legacy baseline too. */
+export function forget(record, { workspaceId = '', all = false } = {}, now = Date.now()) {
+  record = normalizeRecord(record)
+  if (all || !workspaceId) return { schemaVersion:2, cutoff:now, global:empty(now), workspaces:{} }
+  const otherActive = Object.entries(record.workspaces).some(([id, state]) => id !== workspaceId && state.count > 0)
+  if (!otherActive) return { schemaVersion:2, cutoff:now, global:empty(now), workspaces:{} }
+  const entries = Object.entries(record.workspaces).filter(([id]) => id !== workspaceId)
+  entries.push([workspaceId, empty(now)])
+  return { ...record, workspaces:Object.fromEntries(entries.slice(-MAX_WORKSPACES)) }
+}
+
+/** In-memory facade used by tests and embedders; the persisted version mirrors this interface. */
+export function createMemory(initial) {
+  let record = normalizeRecord(initial)
+  return {
+    observe(rounds, workspaceId = '') { record = observe(record, rounds, workspaceId); return record },
+    forget(workspaceId = '', all = false) { record = forget(record, { workspaceId, all }); return record },
+    view(workspaceId = '') { return memoryView(record, workspaceId) },
+    cutoff(workspaceId = '') { return effectiveCutoff(record, workspaceId) },
+    snapshot() { return record },
+  }
+}
+
 export async function openMemory(ctx) {
   const unit = await ctx.storage.backend.get('json').kv.open({ name:'prompt_pilot_style', version:1, tables:[], hasGlobal:true })
   let queue = Promise.resolve()
   ctx.effect(() => async () => { await queue; await unit.close() })
-  let state = normalize((await unit.loadAll()).global)
-  return (rounds, clear = false) => {
+  let record = normalizeRecord((await unit.loadAll()).global)
+  const commit = update => {
     const job = queue.then(async () => {
-      const next = clear ? empty(Date.now()) : learn(state, rounds)
-      if (next !== state) { await unit.setGlobal(next); state = next }
-      return state
+      const next = update(record)
+      if (next !== record) { await unit.setGlobal(next); record = next }
+      return record
     })
     queue = job.catch(() => {})
     return job
+  }
+  return {
+    observe: (rounds, workspaceId = '') => commit(current => observe(current, rounds, workspaceId)),
+    forget: (workspaceId = '', all = false) => commit(current => forget(current, { workspaceId, all })),
+    view: (workspaceId = '') => memoryView(record, workspaceId),
+    cutoff: (workspaceId = '') => effectiveCutoff(record, workspaceId),
   }
 }

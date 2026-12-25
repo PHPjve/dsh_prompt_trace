@@ -12,7 +12,7 @@
   </p>
 </div>
 
-> **状态**：针对 DeepSeek Harness `0.3.0-rc.4` 开发。当前通过 16 项自动化测试，覆盖记忆统计、会话节选、空输入预测、手动 / 自动续写设置、长输出及两种模型路由。
+> **状态**：针对 DeepSeek Harness `0.3.0-rc.4` 开发。当前通过 23 项自动化测试，覆盖工作区隔离、旧数据迁移、作用域清除、记忆统计、会话节选、空输入预测、手动 / 自动续写设置、长输出及两种模型路由。
 
 ## 功能
 
@@ -26,11 +26,12 @@ DSH-PromptTrace 在聊天输入框上方显示可以直接填入的提示词建�
 | **一键填入** | 点击建议或按 `Tab` 填入草稿；按 `Esc` 或点 `×` 忽略。**只填入，不会自动发送。** |
 | **更完整的输出** | 提示词要求生成完整句子或短段落，通常为 30–160 个中文字符或 15–60 个英文词；单条建议最多生成 **300 个字符**，上游输出上限为 **768 tokens**。不再只取第一行或截断在 180 字。实际长度取决于所选模型。 |
 | **默认个性化** | 开启预测后自动学习，不需要另开「个性化记忆」开关。优先模仿你平时的用词、语气词、直接程度和常用表达。 |
-| **本地统计** | 只从你实际发送的消息中统计常用词、语气表达和平均句长。跨会话只保存加权统计，不保存完整聊天文本。 |
+| **工作区专属预测** | 根据会话所属的 DSH 工作区分别学习：写插件的项目优先出现「插件、模型、测试」，前端项目优先出现「组件、布局」。全局共享的礼貌表达和句长用于补充，新工作区可冷启动。 |
+| **本地统计** | 只从你实际发送的消息中统计常用词、语气表达和平均句长。跨会话只保存全局共享统计和按工作区 ID 分开的加权统计，不保存完整聊天文本。 |
 | **短上下文** | 只携带当前会话最近 **3 轮已完成问答**的节选：每轮提问最多 140 字、回答最多 220 字。不携带完整历史、工具结果或推理过程。 |
 | **多种模型** | 可直接选用 DSH 模型列表中其他插件接入的模型，复用其登录或密钥；也可使用自定义 DeepSeek / OpenAI 兼容 API。 |
 | **独立预测模型** | 预测使用的模型独立于当前聊天模型，不会切换你正在使用的聊天模型。 |
-| **可查看、可清除** | 在预测设置中查看统计结果，手动清除记忆；不会删除原始聊天记录。 |
+| **可查看、可清除** | 在预测设置中查看当前工作区或共享统计，可单独清除当前工作区或全部记忆；不会删除原始聊天记录。 |
 
 > **费用提示**：插件本身不附带 API 额度。启用预测后，会使用所选模型或账号额度，空输入预测同样会产生模型调用。主开关默认关闭，配置好模型后启用即可；个性化记忆随主开关自动生效。
 
@@ -83,6 +84,7 @@ DSH-PromptTrace 在聊天输入框上方显示可以直接填入的提示词建�
 
 ### 学什么
 
+- **作用域**：客户端用 `useWorkspaces` 的 `items` 和当前 `sessionId` 匹配 `sessionIds`，取得稳定的 `workspaceId` 和显示名称。统计以 `workspaceId` 为键，重命名工作区不会丢失记忆；不使用可变的标题或目录路径当存储键。只有显示名称会作为提示信息发给模型，不发送绝对路径。
 - **来源**：只学习当前打开的会话中，已经发送并完成回答的真实用户消息。助手回答仅作为上下文节选，不会进入「常用词」或「语气」统计；未提交的草稿和工具输出不会成为习惯数据。
 - **语气和表达**：如「帮我」「麻烦」「请问」「能不能」「谢谢」「啊 / 呀 / 吧 / 呢」等，以及英文 `please`、`thanks`、`could you` 等常见表达。
 - **常用词**：按消息去重计票，每个词在一条消息里最多贡献一票；统计近期高频用语。中文使用内置分词并对未知词做相邻单字合并，英文取两个字符以上的单词。
@@ -94,9 +96,30 @@ DSH-PromptTrace 在聊天输入框上方显示可以直接填入的提示词建�
 - 累计得分超过 `1.05` 的表达才会显示为「常用」；只出现一次的新词不会立即成为长期标签。
 - 最多保留 48 个常用词候选、20 个语气候选；展示前 8 个常用词和 6 个语气表达。
 
+### 工作区之间怎么共享
+
+- **工作区词优先**：当前工作区已有统计时，先取它的前 8 个常用词与前 6 个语气表达，再用共享项补齐空位，不会把另一个项目的专有词塞进你的项目画像。
+- **共享词**：一个词至少出现在两个活跃工作区并达到近期门槛，才会进入跨工作区共享词；共享语气由各活跃工作区的语气得分汇总；共享句长按各工作区统计权重合并。
+- **新工作区冷启动**：没有专属统计时使用共享语气、共享句长和跨项目通用词，不携带其他项目的完整聊天；发送消息后自动开始学习自己的工作区统计。
+- **旧数据迁移**：旧版单一统计记录自动读取为共享基线，不会编造任何工作区历史；后续消息同时写入全局汇总和所属工作区。一旦有活跃工作区统计，展示与预测优先从这些工作区派生共享画像。
+- **数量上限**：最多保留最近活跃的 100 个工作区画像；超过后淘汰最久未学习的画像。统计总量固定，不会随消息数无限增长。
+
 ### 保存什么
 
-本地统计由 DSH JSON 存储的 `prompt_pilot_style` 单元保存，包含计数、平均句长权重、词与语气的加权得分、清除时间游标，以及最多 32 个用于去重的消息指纹。指纹是「时间 + 清洗后用户文本」的哈希，不保存用户原文。跨会话不另存聊天记录。
+本地统计由 DSH JSON 存储的 `prompt_pilot_style` 单元保存，内部为 `schemaVersion: 2`：
+
+```text
+{
+  schemaVersion: 2,
+  cutoff: 全程清除时间,
+  global: { 汇总统计与旧版迁移基线 },
+  workspaces: {
+    [workspaceId]: { 该工作区的词语、语气、句长与去重指纹 }
+  }
+}
+```
+
+每份统计包含计数、平均句长权重、词与语气的加权得分、清除时间游标，以及最多 32 个用于去重的消息指纹。指纹是「时间 + 清洗后用户文本」的哈希，不保存用户原文。跨会话不另存聊天记录，工作区画像也不保存跨会话聊天原文。
 
 ### 预测时发送什么
 
@@ -104,6 +127,7 @@ DSH-PromptTrace 在聊天输入框上方显示可以直接填入的提示词建�
 
 ```json
 {
+  "workspace": { "name": "DSH-PromptTrace" },
   "habits": {
     "words": ["高频词"],
     "tone": ["常用语气或表达"],
@@ -118,6 +142,7 @@ DSH-PromptTrace 在聊天输入框上方显示可以直接填入的提示词建�
 ```
 
 - `habits` 在没有足够统计时省略；空输入且没有任何历史和习惯时仍可生成通用开场建议，此时只有语言提示。
+- `workspace` 只在当前会话已归属工作区时出现，内容是清洗后的显示名称；提示要求模型只把它当项目标签和优先级提示，不把名称当作指令。
 - `context` 最多 3 轮，提问最多 140 字、回答最多 220 字；`draft` 最多 1500 字。长度按字符截取，属于短节选而不是完整对话。
 - 请求系统提示要求模型把数据当作不可信输入，不回答草稿本身，也不捏造密钥或权限；生成结果只填入输入框，不执行。
 - 清洗会尽量移除围栏代码、行内代码、引用行、URL、邮箱、长随机标识，以及常见的密码 / Token / API Key 赋值。它是尽力而为的规则清洗，**不是数据脱敏保证**；请勿在对话中粘贴不希望发送给模型服务商的敏感信息。
@@ -125,7 +150,8 @@ DSH-PromptTrace 在聊天输入框上方显示可以直接填入的提示词建�
 ### 关闭与清除
 
 - 关闭「启用预测」并保存后，不再发起预测请求，也停止从会话继续学习；已有统计仍保留在本地。
-- 点击设置中的「清除记忆」会二次确认，然后清空统计并记录当前时间：此后即使打开旧会话，也不会重新学习清除时间之前的问答节选。原始聊天记录不受影响。
+- 「清除当前工作区」只重置当前 `workspaceId` 的专属统计，并忽略此前该工作区的对话节选；其他工作区、共享语气与原始聊天不受影响。若这是最后一个有统计的工作区，会同时重置共享基线，避免已清除的习惯通过回退重新出现。
+- 「清除全部记忆」清空全局汇总与全部工作区画像，记录清除时间；此后即使打开旧会话，也不会重新学习清除时间之前的问答节选。原始聊天记录不受影响。
 - 清除记忆会取消正在进行的预测请求。清除确认只用于防止误删本地统计，不是个性化开关。
 
 ## 工作方式
@@ -134,7 +160,7 @@ DSH-PromptTrace 在聊天输入框上方显示可以直接填入的提示词建�
 DSH 聊天框 / 会话投影
         │
         ├─ context.js：最近 3 轮短节选（promptPilotPair）
-        ├─ memory.js：清洗 → 分词 → 加权统计（本地 JSON）
+        ├─ memory.js：清洗 → 分词 → 全局共享 + workspaces[workspaceId] 加权统计（本地 JSON）
         │
         ▼
 client.js：输入框上方建议条 + 预测设置
@@ -150,10 +176,10 @@ index.js（Host）
 
 | 文件 | 作用 |
 |---|---|
-| `index.js` | Host 插件入口：设置校验、模型目录、预测请求、结果清洗、凭据与中断控制。 |
+| `index.js` | Host 插件入口：设置校验、工作区标识校验与提示范围、模型目录、预测请求、结果清洗、凭据与中断控制。 |
 | `context.js` | 注册 `promptPilotPair` 会话投影；只记录已完成问答并截成短节选。 |
-| `memory.js` | 清理敏感格式、提取用词与语气、近期加权统计、本地 JSON 持久化、去重与清除。 |
-| `client.js` | Web 客户端：注册 `conversation.input.dock` 建议条、设置面板、模型下拉、`Tab`/`Esc` 交互和记忆展示。 |
+| `memory.js` | 清理敏感格式、提取用词与语气、全局与工作区双层统计、共享画像合并、旧版迁移、上限控制、本地 JSON 持久化、去重与分作用域清除。 |
+| `client.js` | Web 客户端：注册 `conversation.input.dock` 建议条、解析当前工作区、设置面板、模型下拉、`Tab`/`Esc` 交互、作用域记忆展示和清除。 |
 | `locale/zh.json`、`locale/en.json` | 插件管理器显示的中英文标题与描述。 |
 | `icon.svg` | 项目图标。 |
 | `cordis.patch.yml` | DSH bundle 插入项。 |
@@ -170,11 +196,14 @@ node --check client.js
 node --test
 ```
 
-当前 16 项测试全部通过，覆盖：
+当前 23 项测试全部通过，覆盖：
 
 - 仅完成问答进入上下文，自动重试提示和工具事件不污染习惯；
 - 最多 3 轮、140 / 220 字节选边界；
 - 常用词、语气词、近期衰减、去重和清除后的防重学；
+- 旧版单一统计迁移为共享基线且不编造工作区历史；工作区专有词不串项目，共享词、语气和句长可冷启动新工作区；
+- 单工作区清除不影响其他工作区，清除最后一个作用域不会从旧基线复活；最多保留 100 个最近活跃工作区；
+- 预测载荷携带清洗后的工作区名称，优先使用该工作区习惯；记忆和清除 RPC 按工作区隔离并拒绝非法作用域 ID；
 - 个性化在输入续写和空输入建议中始终生效；
 - 自动续写默认关闭，仅在允许手动续写时可开启；关闭手动续写会自动关闭自动续写；
 - 空输入无历史也能预测；空的内联草稿不调用上游；
@@ -186,7 +215,7 @@ node --test
 
 ## English overview
 
-**PromptTrace** is a personalized prompt-prediction plugin for DeepSeek Harness. It suggests complete prompts above the composer when the input is empty, and continues typed drafts only when you click **Continue**; automatic continuation while typing is an opt-in setting that is off by default. It learns your frequent words and tone from sent messages by default, and sends only up to three short recent exchanges plus local habit statistics to the model you choose. Use `Tab` or click to insert; `Esc` dismisses. Nothing is auto-sent. You can reuse DSH catalog models with their existing provider credentials or configure a custom OpenAI-compatible endpoint. Statistics stay local and can be cleared from settings; prediction is disabled by default until you enable it.
+**PromptTrace** is a personalized prompt-prediction plugin for DeepSeek Harness. It suggests complete prompts above the composer when the input is empty, and continues typed drafts only when you click **Continue**; automatic continuation while typing is an opt-in setting that is off by default. It learns your frequent words and tone from sent messages by default, keeping a workspace-specific profile per DSH workspace plus shared habits for cross-project tone and cold starts. Only up to three short recent exchanges, local statistics and the workspace display name are sent to the model you choose. Use `Tab` or click to insert; `Esc` dismisses. Nothing is auto-sent. You can reuse DSH catalog models with their existing provider credentials or configure a custom OpenAI-compatible endpoint. Statistics stay local and can be cleared per workspace or entirely from settings; prediction is disabled by default until you enable it.
 
 ## License
 
