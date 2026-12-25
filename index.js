@@ -8,7 +8,7 @@ const recordId = 'prompt-pilot/provider'
 const MAX_OUTPUT_CHARS = 300
 const MAX_OUTPUT_TOKENS = 768
 const defaults = {
-  enabled: false, inline: true, next: true, delay: 650,
+  enabled: false, inline: true, autoInline: false, next: true, delay: 1200,
   baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-flash', apiKey: '',
 }
 
@@ -20,8 +20,8 @@ function settings(record) {
   return record.payload
 }
 
-function publicSettings({ enabled, inline, next, delay, baseUrl, model, apiKey, route = '' }) {
-  return { enabled, inline, next, delay, baseUrl, model, route, hasKey: Boolean(apiKey) }
+function publicSettings({ enabled, inline, autoInline = false, next, delay, baseUrl, model, apiKey, route = '' }) {
+  return { enabled, inline, autoInline, next, delay, baseUrl, model, route, hasKey: Boolean(apiKey) }
 }
 
 async function catalog(llm) {
@@ -68,11 +68,14 @@ async function generate(llm, route, request, signal) {
 
 function update(old, input) {
   const { enabled, inline, next, delay } = { ...old, ...input }
-  if (![enabled, inline, next].every(v => typeof v === 'boolean')) throw new UserError('预测开关无效')
+  const rawAutoInline = input.autoInline ?? old.autoInline ?? false
+  if (![enabled, inline, next, rawAutoInline].every(v => typeof v === 'boolean')) throw new UserError('预测开关无效')
+  // Automatic continuation is opt-in and only meaningful when manual continuation is allowed.
+  const autoInline = inline && rawAutoInline
   if (!Number.isInteger(delay) || delay < 200 || delay > 3000) throw new UserError('延迟应为 200–3000 毫秒')
   const route = input.route ?? old.route ?? ''
   if (route) return {
-    enabled, inline, next, delay, route,
+    enabled, inline, autoInline, next, delay, route,
     baseUrl: old.baseUrl ?? defaults.baseUrl, model: old.model ?? defaults.model, apiKey: old.apiKey ?? '',
   }
   const model = input.model ?? old.model
@@ -91,7 +94,7 @@ function update(old, input) {
   if (typeof key !== 'string' || !/^[\x21-\x7e]{0,4096}$/.test(key.trim())) throw new UserError('API Key 格式不正确')
   const apiKey = input.clearKey ? '' : key.trim() || (baseUrl === old.baseUrl ? old.apiKey : '')
   if (enabled && !local && !apiKey) throw new UserError('开启预测前请为该地址填写 API Key')
-  return { enabled, inline, next, delay, baseUrl, model: model.trim(), apiKey, route:'' }
+  return { enabled, inline, autoInline, next, delay, baseUrl, model: model.trim(), apiKey, route:'' }
 }
 
 function completion(content, draft) {

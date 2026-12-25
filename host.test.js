@@ -208,7 +208,12 @@ test('DSH errors never fall back to custom API; switching back preserves that ke
 
 test('requires owner, defaults off, never returns API keys', async t => {
   const { call, calls } = await fixture(t)
-  assert.equal((await call('settings')).value.enabled, false)
+  const initial = (await call('settings')).value
+  assert.equal(initial.enabled, false)
+  assert.equal(initial.inline, true)
+  assert.equal(initial.autoInline, false)
+  assert.equal(initial.next, true)
+  assert.equal(initial.delay, 1200)
   assert.equal((await call('save', grant, 'guest')).ok, false)
   assert.equal((await call('save', { enabled: true })).ok, false)
   assert.equal((await call('predict', prompt)).value.text, '')
@@ -218,6 +223,18 @@ test('requires owner, defaults off, never returns API keys', async t => {
   assert.deepEqual(await call('settings'), saved)
   assert.ok(!JSON.stringify(saved).includes(grant.apiKey))
   assert.equal((await call('save', { enabled: false, clearKey: true })).value.hasKey, false)
+})
+
+test('auto continuation is opt-in and disabled when manual continuation is off', async t => {
+  const { call } = await fixture(t)
+  const saved = await call('save', grant)
+  assert.equal(saved.value.autoInline, false)
+  assert.equal((await call('save', { autoInline: true })).value.autoInline, true)
+  assert.equal((await call('save', { autoInline: 'yes' })).ok, false)
+  const manualOff = await call('save', { inline: false })
+  assert.equal(manualOff.value.inline, false)
+  assert.equal(manualOff.value.autoInline, false)
+  assert.equal((await call('save', { inline: true })).value.autoInline, false)
 })
 
 test('inline removes echoed draft and sends bounded context to DeepSeek', async t => {

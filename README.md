@@ -12,7 +12,7 @@
   </p>
 </div>
 
-> **状态**：针对 DeepSeek Harness `0.3.0-rc.4` 开发。当前通过 15 项自动化测试，覆盖记忆统计、会话节选、空输入预测、长输出及两种模型路由。
+> **状态**：针对 DeepSeek Harness `0.3.0-rc.4` 开发。当前通过 16 项自动化测试，覆盖记忆统计、会话节选、空输入预测、手动 / 自动续写设置、长输出及两种模型路由。
 
 ## 功能
 
@@ -21,7 +21,8 @@ DSH-PromptTrace 在聊天输入框上方显示可以直接填入的提示词建�
 | 能力 | 使用体验 |
 |---|---|
 | **空输入预测** | 输入框为空时就预测完整提示词。刚打开聊天、回答结束、清空输入框或保存设置后，都会尝试给出建议。没有历史时按界面语言生成通用开场；有习惯统计时优先用你的常用表达。 |
-| **输入续写** | 开始输入后，把未完成的草稿补成完整、具体、可执行的提示词。建议显示在聊天框上方，不会改动原编辑器。 |
+| **输入续写（默认手动）** | 输入过程中默认不请求模型。需要续写时点击输入框上方的「✦ 续写」，把未完成的草稿补成完整、具体、可执行的提示词。建议显示在聊天框上方，不会改动原编辑器。 |
+| **可选自动续写** | 在设置中开启「输入时自动续写」后，才会在较长的输入停顿后自动请求。此选项默认关闭，不影响空输入自动预测。 |
 | **一键填入** | 点击建议或按 `Tab` 填入草稿；按 `Esc` 或点 `×` 忽略。**只填入，不会自动发送。** |
 | **更完整的输出** | 提示词要求生成完整句子或短段落，通常为 30–160 个中文字符或 15–60 个英文词；单条建议最多生成 **300 个字符**，上游输出上限为 **768 tokens**。不再只取第一行或截断在 180 字。实际长度取决于所选模型。 |
 | **默认个性化** | 开启预测后自动学习，不需要另开「个性化记忆」开关。优先模仿你平时的用词、语气词、直接程度和常用表达。 |
@@ -52,8 +53,8 @@ DSH-PromptTrace 在聊天输入框上方显示可以直接填入的提示词建�
 
 1. 点击聊天框上方的 **「✦ 预测设置 · 已关」**。
 2. 在「预测模型 · DSH 模型列表」中选择模型，或切换到「自定义 API」。
-3. 勾选「启用预测」，按需保留「输入续写」「空输入与追问建议」。
-4. 点击保存。之后保持聊天输入框为空或开始输入，即可看到建议。
+3. 勾选「启用预测」，建议保留「允许手动续写」和「空输入与追问建议」；「输入时自动续写」默认关闭，只有喜欢自动补全时才开启。
+4. 点击保存。之后保持聊天输入框为空会自动给出预测；在草稿中输入内容不会自动打扰，需要建议时点击「✦ 续写」。
 
 ## 模型配置
 
@@ -74,7 +75,7 @@ DSH-PromptTrace 在聊天输入框上方显示可以直接填入的提示词建�
 | API 地址 | 例如 `https://api.deepseek.com` 或本机 `http://127.0.0.1:11434/v1`。自动补全 `/chat/completions`，已有后缀会被归一化。远程地址要求 HTTPS；HTTP 仅允许 `localhost`、`127.0.0.1`、`[::1]`。 |
 | 模型名称 | 上游 `model` 字段，例如 DeepSeek 的 `deepseek-v4-flash`。 |
 | API Key | 远程接口启用预测前必须填写；本机服务可以留空。密钥保存在 DSH `credentials` 的 `prompt-pilot/provider` grant 中，不写进仓库或浏览器返回。切换地址不会沿用旧密钥。 |
-| 输入停顿 | `200–3000` 毫秒，默认 `650` 毫秒。只影响非空输入的续写延迟，空输入建议会在输入框空闲时快速触发。 |
+| 自动续写停顿 | `200–3000` 毫秒，新配置默认 `1200` 毫秒。只在手动勾选「输入时自动续写」后生效，建议设为 `1200–1500` 毫秒；手动点击「✦ 续写」立即请求，不受该延迟影响。空输入建议会在输入框空闲时快速触发。 |
 
 请求使用非流式 Chat Completions，`max_tokens` 为 `768`，不跟随重定向。给 DeepSeek 官方地址的 `deepseek-v4-*` 自定义模型会附加 `thinking: { type: "disabled" }` 降低等待时间。DSH 模型列表路由失败时不会偷偷退回自定义 API，也不会发送旧的密钥或草稿。
 
@@ -169,12 +170,13 @@ node --check client.js
 node --test
 ```
 
-当前 15 项测试全部通过，覆盖：
+当前 16 项测试全部通过，覆盖：
 
 - 仅完成问答进入上下文，自动重试提示和工具事件不污染习惯；
 - 最多 3 轮、140 / 220 字节选边界；
 - 常用词、语气词、近期衰减、去重和清除后的防重学；
 - 个性化在输入续写和空输入建议中始终生效；
+- 自动续写默认关闭，仅在允许手动续写时可开启；关闭手动续写会自动关闭自动续写；
 - 空输入无历史也能预测；空的内联草稿不调用上游；
 - 长建议按字符数硬限制在 300 字以内，提示词同时明确要求不超过 300 字符，上游上限 768 tokens；
 - DSH 模型目录容错、同 ID 不同提供方隔离、错误不降级到自定义 API；
@@ -184,7 +186,7 @@ node --test
 
 ## English overview
 
-**PromptTrace** is a personalized prompt-prediction plugin for DeepSeek Harness. It suggests complete prompts above the composer even when the input is empty, learns your frequent words and tone from sent messages by default, and sends only up to three short recent exchanges plus local habit statistics to the model you choose. Use `Tab` or click to insert; `Esc` dismisses. Nothing is auto-sent. You can reuse DSH catalog models with their existing provider credentials or configure a custom OpenAI-compatible endpoint. Statistics stay local and can be cleared from settings; prediction is disabled by default until you enable it.
+**PromptTrace** is a personalized prompt-prediction plugin for DeepSeek Harness. It suggests complete prompts above the composer when the input is empty, and continues typed drafts only when you click **Continue**; automatic continuation while typing is an opt-in setting that is off by default. It learns your frequent words and tone from sent messages by default, and sends only up to three short recent exchanges plus local habit statistics to the model you choose. Use `Tab` or click to insert; `Esc` dismisses. Nothing is auto-sent. You can reuse DSH catalog models with their existing provider credentials or configure a custom OpenAI-compatible endpoint. Statistics stay local and can be cleared from settings; prediction is disabled by default until you enable it.
 
 ## License
 

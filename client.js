@@ -9,6 +9,7 @@ window.__ModuleLoader__.load({
 .pp-root button,.pp-form input{color:inherit;background:transparent;font:inherit;border:1px solid color-mix(in srgb,currentColor 20%,transparent);padding:4px 8px;border-radius:8px;min-width:0}
 .pp-root button{cursor:pointer;border-color:transparent}.pp-root button:hover,.pp-root button:focus-visible,.pp-root .pp-save{background:color-mix(in srgb,currentColor 9%,transparent)}
 .pp-root .pp-hint{flex:1;text-align:left;white-space:pre-wrap;opacity:.8}.pp-root .pp-toggle{opacity:.75;white-space:nowrap}
+.pp-root .pp-manual{margin-inline-start:auto;white-space:nowrap;border-color:color-mix(in srgb,currentColor 20%,transparent);background:color-mix(in srgb,currentColor 5%,transparent)}
 .pp-root kbd{border:1px solid currentColor;border-radius:4px;padding:0 3px;font-size:11px;margin-inline-start:6px}
 .pp-form{display:grid;gap:10px;padding:8px;max-height:40vh;overflow:auto}.pp-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:8px}
 .pp-fields label{display:grid;gap:4px;min-width:0}.pp-form small{opacity:.78;font-size:12px}.pp-form fieldset{margin:0;padding:0;min-width:0;border:none;display:grid;gap:10px}
@@ -50,8 +51,9 @@ window.__ModuleLoader__.load({
         event.preventDefault()
         busy(true); fail('')
         try {
-          const { route, enabled, inline, next, delay } = form
-          const detail = await call('save', route ? { route, enabled, inline, next, delay:Number(delay) } : { ...form, delay:Number(delay) })
+          const { route, enabled, inline, next, autoInline, delay } = form
+          const auto = Boolean(inline && autoInline)
+          const detail = await call('save', route ? { route, enabled, inline, next, autoInline:auto, delay:Number(delay) } : { ...form, autoInline:auto, delay:Number(delay) })
           channel.dispatchEvent(new CustomEvent('change', { detail }))
           close()
         } catch (e) { fail(e.message); busy(false) }
@@ -72,7 +74,9 @@ window.__ModuleLoader__.load({
           !form.route && field('baseUrl', t('url'), 'url', { required:true }), !form.route && field('model', t('model'), 'text', { required:true }),
           !form.route && field('apiKey', 'API Key', 'password', { autoComplete:'new-password', disabled:form.clearKey, placeholder:same ? t('keep') : t('key') }),
           field('delay', t('delay'), 'number', { required:true, min:200, max:3000 })),
-        h('div', { className:'pp-choices' }, field('enabled', t('enable'), 'checkbox'), field('inline', t('inline'), 'checkbox'), field('next', t('next'), 'checkbox'), same && field('clearKey', t('clear'), 'checkbox')),
+        h('div', { className:'pp-choices' }, field('enabled', t('enable'), 'checkbox'), field('inline', t('inline'), 'checkbox'),
+          field('autoInline', t('autoInline'), 'checkbox', { disabled:!form.inline }), field('next', t('next'), 'checkbox'), same && field('clearKey', t('clear'), 'checkbox')),
+        form.inline && form.autoInline && h('small', null, t('autoHint')),
         h('div', { className:'pp-line' }, stats?.typicalChars > 0 && h('button', { type:'button', onClick:async () => {
             if (!window.confirm(t('confirmForget'))) return
             busy(true); fail('')
@@ -98,7 +102,7 @@ window.__ModuleLoader__.load({
       const [problem, fail] = useState('')
       const [result, show] = useState(null)
       const [ime, composing] = useState(false)
-      const root = useRef(null), ignored = useRef(-1), seen = useRef(null)
+      const root = useRef(null), ignored = useRef(-1), seen = useRef(null), forceInline = useRef(false)
       const { draft, draftRev, phase } = input
       const plain = phase === 'plain' && !input.occurrences.length && !input.attachmentIds.length && !input.queue?.length
       const done = pair?.done ?? -1
@@ -128,14 +132,20 @@ window.__ModuleLoader__.load({
         }
       }, [reload])
       useEffect(() => {
+        const forced = forceInline.current
+        forceInline.current = false
         show(null)
         if (draft) seen.current = null
         if (open) { seen.current = null; return }
         if (running) seen.current = null
-        if (!config?.enabled || !plain || ime || running || ignored.current === draftRev) return
+        if (!config?.enabled || !plain || ime || running) return
         const mode = draft ? 'inline' : 'next'
-        if (!config[mode]) return
-        if (draft && (/^\s*[/@]/.test(draft) || /(^|\s)@\S*$/.test(draft))) return
+        if (draft) {
+          if (!config.inline) return
+          if (!forced && !config.autoInline) return
+          if (!forced && ignored.current === draftRev) return
+          if (/^\s*[/@]/.test(draft) || /(^|\s)@\S*$/.test(draft)) return
+        } else if (!config.next || ignored.current === draftRev) return
         const emptyKey = `${config.baseUrl}|${config.route}|${done >= 0 ? `turn:${done}` : 'opening'}`
         if (!draft && seen.current === emptyKey) return
         const abort = new AbortController()
@@ -153,10 +163,19 @@ window.__ModuleLoader__.load({
               show(text ? { ...current, text } : null)
             }
           } catch (e) { if (!abort.signal.aborted) show({ ...current, error:e.message }) }
-        }, draft ? config.delay : 120)
+        }, forced ? 0 : draft ? config.delay : 120)
         return () => { clearTimeout(timer); abort.abort() }
       }, [config, open, plain, ime, running, draftRev, draft, done, actions, attempt])
       const live = result?.draftRev === draftRev && result.done === done && !open && !ime && !running && plain ? result : null
+      const mention = /^\s*[/@]/.test(draft) || /(^|\s)@\S*$/.test(draft)
+      const canManual = Boolean(config?.enabled && config.inline && draft.trim() && plain && !ime && !running && !open && !mention)
+      function requestInline() {
+        if (!canManual) return
+        forceInline.current = true
+        seen.current = null
+        ignored.current = -1
+        retry(attempt+1)
+      }
       function accept() {
         const now = actions.captureInsertion()
         if (now.start !== draft.length || now.end !== draft.length || now.draftRev !== draftRev) { show(null); return false }
@@ -185,8 +204,9 @@ window.__ModuleLoader__.load({
           problem && h('span', { role:'alert' }, problem),
           live?.busy && h('span', { role:'status' }, t('thinking')),
           live?.error && h('span', { role:'alert' }, live.error),
-          live?.error && h('button', { type:'button', onClick:() => { seen.current = null; ignored.current = -1; retry(attempt+1) } }, t('retry')),
+          live?.error && h('button', { type:'button', onClick:() => { forceInline.current = live.mode === 'inline'; seen.current = null; ignored.current = -1; retry(attempt+1) } }, t('retry')),
           live?.text && h('button', { type:'button', className:'pp-hint', title:t('accept'), onMouseDown:e => e.preventDefault(), onClick:accept }, t(live.mode === 'inline' ? 'hintInline' : 'hintNext'), ' · ', live.text, singleEditor(root) && h('kbd', null, 'Tab')),
+          !live && canManual && h('button', { type:'button', className:'pp-manual', title:t('manualTitle'), onMouseDown:e => e.preventDefault(), onClick:requestInline }, t('manual')),
           (live?.text || live?.error) && h('button', { type:'button', title:t('dismiss'), 'aria-label':t('dismiss'), onClick:dismiss }, '×')),
         open && h(Settings, { config, call, t, stats, setStats, close:() => toggle(false) }))
     }
@@ -195,8 +215,8 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         const ns = 'promptPilot'
         ctx.effect(() => ctx.locale.register(ns, {
-          zh:{ privacy:'个性化预测默认开启，无需额外确认。启用预测后，自动从打开的会话学习你已发送的用词；跨会话只保存加权统计，不另存完整聊天。预测时向所选模型提供习惯统计和当前会话最近 3 轮节选（每轮提问最多 140 字、回答最多 220 字）。关闭预测会停止学习，清除记忆可重置统计。', words:'常用词：', tone:'语气和表达：', length:'平均字数（截取后）：', learning:'暂无统计。启用预测后会自动学习，重复出现的表达会显示在这里。', forget:'清除记忆', confirmForget:'清除所有会话的预测统计并忽略此前的对话节选？不会删除原聊天记录。', source:'预测模型 · DSH 模型列表', custom:'自定义 API', refresh:'刷新列表', fetching:'加载模型中…', missing:'不可用', loadError:'无法读取 DSH 模型，请重试', partial:'以下提供方加载失败：', empty:'暂无可选模型，请先在 DSH 中配置模型或使用自定义 API。', reuse:'选择 DSH 模型可直接使用对应插件的登录或密钥，不会更改聊天模型。', modelNotice:'所有会话共用此设置。续写、空输入预测和追问会将草稿、最近 3 轮节选及习惯统计发送给所选模型，可能消耗额度或产生费用。Tab 填入，Esc 忽略，不自动发送。', on:'预测设置 · 已开', off:'预测设置 · 已关', retry:'重新加载', loading:'预测设置…', thinking:'预测中…', hintInline:'续写', hintNext:'建议', accept:'填入草稿，不会发送', dismiss:'忽略 (Esc)', url:'API 地址（兼容 Chat Completions）', model:'模型名称', keep:'已保存，留空保留', key:'本机服务可留空', delay:'输入停顿（200–3000 毫秒）', enable:'启用预测', inline:'输入续写', next:'空输入与追问建议', clear:'删除密钥', notice:'设置对当前配置的所有会话生效。预测会将未提交的草稿、最近 3 轮节选及习惯统计发送至上述接口，可能产生费用。Tab 填入，Esc 忽略，不自动发送。', save:'保存', saving:'保存中…', cancel:'取消', choose:'请选择至少一种预测方式' },
-          en:{ privacy:'Personalized predictions are on by default; no separate opt-in is needed. With predictions enabled, Prompt pilot learns from sent prompts in opened sessions. Only weighted statistics persist across chats. Predictions send these plus up to three recent excerpts (140 user + 220 assistant characters each) to the chosen model. Disabling predictions stops learning; clearing memory resets statistics.', words:'Frequent words: ', tone:'Tone: ', length:'Mean excerpt length: ', learning:'No statistics yet. Learning starts automatically once predictions are enabled.', forget:'Clear memory', confirmForget:'Clear prediction statistics across sessions and ignore prior excerpts? Original chats remain intact.', source:'Prediction model · DSH catalog', custom:'Custom API', refresh:'Refresh models', fetching:'Loading models…', missing:'Unavailable', loadError:'Cannot load DSH models. Try again.', partial:'Could not load: ', empty:'No models available. Configure a DSH model or use a custom API.', reuse:'DSH models reuse the provider’s credentials without changing the chat model.', modelNotice:'Applies to all sessions. Completions, empty-input suggestions and follow-ups send the draft, up to three recent excerpts and habit statistics to the selected model. Quotas and charges may apply. Tab inserts, Esc dismisses. Never auto-sends.', on:'Predictions on', off:'Set up predictions · Off', retry:'Retry', loading:'Loading…', thinking:'Predicting…', hintInline:'Completion', hintNext:'Suggestion', accept:'Insert without sending', dismiss:'Dismiss (Esc)', url:'API base URL (Chat Completions)', model:'Model ID', keep:'Saved · leave blank to keep', key:'Optional for local servers', delay:'Typing delay (200–3000 ms)', enable:'Enable predictions', inline:'Complete drafts', next:'Empty-input and follow-up suggestions', clear:'Remove key', notice:'Applies to all sessions in this profile. Predictions send unsent draft text, up to three recent excerpts and habit statistics to this API. Charges may apply. Tab inserts, Esc dismisses. Never auto-sends.', save:'Save', saving:'Saving…', cancel:'Cancel', choose:'Choose at least one mode' }
+          zh:{ privacy:'个性化预测默认开启，无需额外确认。启用预测后，自动从打开的会话学习你已发送的用词；跨会话只保存加权统计，不另存完整聊天。预测时向所选模型提供习惯统计和当前会话最近 3 轮节选（每轮提问最多 140 字、回答最多 220 字）。关闭预测会停止学习，清除记忆可重置统计。', words:'常用词：', tone:'语气和表达：', length:'平均字数（截取后）：', learning:'暂无统计。启用预测后会自动学习，重复出现的表达会显示在这里。', forget:'清除记忆', confirmForget:'清除所有会话的预测统计并忽略此前的对话节选？不会删除原聊天记录。', source:'预测模型 · DSH 模型列表', custom:'自定义 API', refresh:'刷新列表', fetching:'加载模型中…', missing:'不可用', loadError:'无法读取 DSH 模型，请重试', partial:'以下提供方加载失败：', empty:'暂无可选模型，请先在 DSH 中配置模型或使用自定义 API。', reuse:'选择 DSH 模型可直接使用对应插件的登录或密钥，不会更改聊天模型。', modelNotice:'所有会话共用此设置。空输入预测、手动或自动续写、追问会将草稿、最近 3 轮节选及习惯统计发送给所选模型，可能消耗额度或产生费用。输入时默认不自动预测；Tab 填入，Esc 忽略，不自动发送。', on:'预测设置 · 已开', off:'预测设置 · 已关', retry:'重新加载', loading:'预测设置…', thinking:'预测中…', hintInline:'续写', hintNext:'建议', manual:'续写', manualTitle:'续写当前草稿，不会发送', accept:'填入草稿，不会发送', dismiss:'忽略 (Esc)', url:'API 地址（兼容 Chat Completions）', model:'模型名称', keep:'已保存，留空保留', key:'本机服务可留空', delay:'自动续写停顿（200–3000 毫秒）', enable:'启用预测', inline:'允许手动续写', autoInline:'输入时自动续写', autoHint:'仅在较长停顿后自动请求，建议设为 1200–1500 毫秒；会增加模型调用和额度消耗。', next:'空输入与追问建议', clear:'删除密钥', notice:'设置对当前配置的所有会话生效。空输入建议、手动或自动续写会将未提交的草稿、最近 3 轮节选及习惯统计发送至所选模型，可能产生费用。输入时默认不自动预测；Tab 填入，Esc 忽略，不自动发送。', save:'保存', saving:'保存中…', cancel:'取消', choose:'请选择至少一种预测方式' },
+          en:{ privacy:'Personalized predictions are on by default; no separate opt-in is needed. With predictions enabled, Prompt pilot learns from sent prompts in opened sessions. Only weighted statistics persist across chats. Predictions send these plus up to three recent excerpts (140 user + 220 assistant characters each) to the chosen model. Disabling predictions stops learning; clearing memory resets statistics.', words:'Frequent words: ', tone:'Tone: ', length:'Mean excerpt length: ', learning:'No statistics yet. Learning starts automatically once predictions are enabled.', forget:'Clear memory', confirmForget:'Clear prediction statistics across sessions and ignore prior excerpts? Original chats remain intact.', source:'Prediction model · DSH catalog', custom:'Custom API', refresh:'Refresh models', fetching:'Loading models…', missing:'Unavailable', loadError:'Cannot load DSH models. Try again.', partial:'Could not load: ', empty:'No models available. Configure a DSH model or use a custom API.', reuse:'DSH models reuse the provider’s credentials without changing the chat model.', modelNotice:'Applies to all sessions. Empty-input predictions, manual or automatic continuations and follow-ups send the draft, up to three recent excerpts and habit statistics to the selected model. Quotas and charges may apply. Nothing is requested automatically while typing unless you opt in. Tab inserts, Esc dismisses. Never auto-sends.', on:'Predictions on', off:'Set up predictions · Off', retry:'Retry', loading:'Loading…', thinking:'Predicting…', hintInline:'Completion', hintNext:'Suggestion', manual:'Continue', manualTitle:'Continue this draft without sending', accept:'Insert without sending', dismiss:'Dismiss (Esc)', url:'API base URL (Chat Completions)', model:'Model ID', keep:'Saved · leave blank to keep', key:'Optional for local servers', delay:'Auto-continue delay (200–3000 ms)', enable:'Enable predictions', inline:'Allow manual continuation', autoInline:'Auto-continue while typing', autoHint:'Requests only after a longer pause. 1200–1500 ms is recommended; automatic suggestions make more model calls and may cost more.', next:'Empty-input and follow-up suggestions', clear:'Remove key', notice:'Applies to all sessions in this profile. Empty-input suggestions and manual or automatic continuations send unsent draft text, up to three recent excerpts and habit statistics to the selected model. Charges may apply. Nothing is requested automatically while typing unless you opt in. Tab inserts, Esc dismisses. Never auto-sends.', save:'Save', saving:'Saving…', cancel:'Cancel', choose:'Choose at least one mode' }
         }))
         const t = ctx.locale.bind(ns)
         async function call(method, payload, signal = new AbortController().signal) {
