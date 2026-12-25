@@ -1,0 +1,13 @@
+{
+  "name": "@local/prompt-pilot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {".": "./index.js", "./client": "./client.js", "./icon": "./icon.svg", "./locale/*.json": "./locale/*.json"},
+  "files": ["index.js", "context.js", "memory.js", "client.js", "icon.svg", "locale/*.json", "cordis.patch.yml"],
+  "scripts": {"test":"node --test"},
+  "dsh": {
+    "bundle": {"patch":"./cordis.patch.yml"},
+    "client": {"platform":"web", "immediately":true, "inject":["@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-client-connection", "@deepseek-ai/dsh-client-locale"]}
+  }
+}

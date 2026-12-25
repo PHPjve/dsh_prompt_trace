@@ -1,0 +1,213 @@
+window.__ModuleLoader__.load({
+  id: '@local/prompt-pilot',
+  factory(require) {
+    const { createElement: h, useState, useEffect, useRef } = require('react')
+    const styles = `
+.pp-form select{min-width:0;width:100%;font:inherit;color:inherit;background:transparent;border:1px solid color-mix(in srgb,currentColor 20%,transparent);border-radius:8px;padding:5px}.pp-form option,.pp-form optgroup{color:CanvasText;background:Canvas}.pp-form .pp-source{flex:1;min-width:150px}
+.pp-line,.pp-choices{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.pp-root{font-size:13px;line-height:1.5;padding:3px 8px;min-width:0;overflow-wrap:anywhere}
+.pp-root button,.pp-form input{color:inherit;background:transparent;font:inherit;border:1px solid color-mix(in srgb,currentColor 20%,transparent);padding:4px 8px;border-radius:8px;min-width:0}
+.pp-root button{cursor:pointer;border-color:transparent}.pp-root button:hover,.pp-root button:focus-visible,.pp-root .pp-save{background:color-mix(in srgb,currentColor 9%,transparent)}
+.pp-root .pp-hint{flex:1;text-align:left;white-space:pre-wrap;opacity:.8}.pp-root .pp-toggle{opacity:.75;white-space:nowrap}
+.pp-root kbd{border:1px solid currentColor;border-radius:4px;padding:0 3px;font-size:11px;margin-inline-start:6px}
+.pp-form{display:grid;gap:10px;padding:8px;max-height:40vh;overflow:auto}.pp-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:8px}
+.pp-fields label{display:grid;gap:4px;min-width:0}.pp-form small{opacity:.78;font-size:12px}.pp-form fieldset{margin:0;padding:0;min-width:0;border:none;display:grid;gap:10px}
+.pp-form input[type=checkbox]{vertical-align:middle}.pp-root button:disabled{cursor:wait;opacity:.6}`
+    const visible = new Set()
+    function singleEditor(root) {
+      const editors = [...document.querySelectorAll('[contenteditable="true"][data-lexical-editor]')].filter(x => x.getClientRects().length)
+      if (editors.length !== 1 || !root.current?.getClientRects().length) return null
+      return [...visible].filter(x => x.current?.getClientRects().length).length === 1 ? editors[0] : null
+    }
+    const channel = new EventTarget()
+    function Settings({ config, call, t, close, stats, setStats }) {
+      const [form, set] = useState({ ...config, apiKey: '', clearKey: false })
+      const [error, fail] = useState('')
+      const [saving, busy] = useState(false)
+      const [groups, list] = useState([])
+      const [revision, refresh] = useState(0)
+      const [loading, loadingList] = useState(true)
+      const [loadError, report] = useState('')
+      useEffect(() => {
+        const abort = new AbortController()
+        loadingList(true); report('')
+        call('models', {}, abort.signal).then(rows => {
+          if (!abort.signal.aborted) list(rows)
+        }, () => { if (!abort.signal.aborted) report(t('loadError')) })
+          .finally(() => { if (!abort.signal.aborted) loadingList(false) })
+        return () => abort.abort()
+      }, [revision])
+      const missing = form.route && !groups.some(g => g.models.some(m => m.route === form.route))
+      const failed = groups.filter(g => g.failed).map(g => g.name)
+      function field(key, label, type = 'text', attrs = {}) {
+        const check = type === 'checkbox'
+        const input = h('input', { type, ...attrs, [check ? 'checked' : 'value']: form[key],
+          onChange: e => set({ ...form, [key]: check ? e.target.checked : e.target.value,
+            ...(key === 'baseUrl' ? { apiKey: '', clearKey: false } : {}) }) })
+        return h('label', null, check ? input : null, label, check ? null : input)
+      }
+      async function save(event) {
+        event.preventDefault()
+        busy(true); fail('')
+        try {
+          const { route, enabled, inline, next, delay } = form
+          const detail = await call('save', route ? { route, enabled, inline, next, delay:Number(delay) } : { ...form, delay:Number(delay) })
+          channel.dispatchEvent(new CustomEvent('change', { detail }))
+          close()
+        } catch (e) { fail(e.message); busy(false) }
+      }
+      const same = !form.route && form.baseUrl === config.baseUrl && config.hasKey
+      return h('form', { className:'pp-form', onSubmit:save, onKeyDown:e => {
+        if (e.key === 'Escape' && !e.isComposing) { e.stopPropagation(); if (!saving) close() }
+      } }, h('fieldset', { disabled:saving },
+        h('div', { className:'pp-line' }, h('label', { className:'pp-source' }, t('source'),
+          h('select', { value:form.route, onChange:e => { fail(''); set({ ...form, route:e.target.value }) } },
+            h('option', { value:'' }, t('custom')),
+            missing && h('option', { value:form.route, disabled:true }, (loading ? t('loading') : t('missing')) + ' · ' + JSON.parse(form.route).join(' / ')),
+            groups.filter(g => g.models.length).map(g => h('optgroup', { key:g.id, label:g.name },
+              g.models.map(m => h('option', { key:m.route, value:m.route }, g.name + ' / ' + m.name)))))),
+          h('button', { type:'button', disabled:loading, onClick:() => refresh(revision + 1) }, loading ? t('fetching') : t('refresh'))),
+        !loading && h('small', { role:'status' }, loadError || (missing ? t('missing') + ' · ' + t('refresh') : failed.length ? t('partial') + failed.join(', ') : !groups.some(g => g.models.length) ? t('empty') : t('reuse'))),
+        h('div', { className:'pp-fields' },
+          !form.route && field('baseUrl', t('url'), 'url', { required:true }), !form.route && field('model', t('model'), 'text', { required:true }),
+          !form.route && field('apiKey', 'API Key', 'password', { autoComplete:'new-password', disabled:form.clearKey, placeholder:same ? t('keep') : t('key') }),
+          field('delay', t('delay'), 'number', { required:true, min:200, max:3000 })),
+        h('div', { className:'pp-choices' }, field('enabled', t('enable'), 'checkbox'), field('inline', t('inline'), 'checkbox'), field('next', t('next'), 'checkbox'), same && field('clearKey', t('clear'), 'checkbox')),
+        h('div', { className:'pp-line' }, stats?.typicalChars > 0 && h('button', { type:'button', onClick:async () => {
+            if (!window.confirm(t('confirmForget'))) return
+            busy(true); fail('')
+            try { setStats(await call('forget', {})) } catch (e) { fail(e.message) } finally { busy(false) }
+          } }, t('forget'))),
+        h('small', null, t('privacy')),
+        h('small', { role:'status' }, stats?.error || (stats?.typicalChars
+          ? [t('words') + (stats.words.join(' · ') || '—'), t('tone') + (stats.tone.join(' · ') || '—'), t('length') + stats.typicalChars].join('　')
+          : t('learning'))),
+        h('small', null, t(form.route ? 'modelNotice' : 'notice')),
+        error && h('div', { role:'alert' }, error),
+        h('div', { className:'pp-line' }, h('button', { className:'pp-save', type:'submit', disabled:form.enabled && (Boolean(missing) || (!form.inline && !form.next)) }, saving ? t('saving') : t('save')),
+          h('button', { type:'button', onClick:close }, t('cancel')), form.enabled && !form.inline && !form.next && t('choose'))))
+    }
+    function Pilot({ input, inputActions: actions, useProjection, useSession, call, t }) {
+      const pair = useProjection('promptPilotPair')
+      const running = useSession(s => s.running) ?? false
+      const [config, update] = useState(null)
+      const [stats, setStats] = useState(null)
+      const [open, toggle] = useState(false)
+      const [reload, refresh] = useState(0)
+      const [attempt, retry] = useState(0)
+      const [problem, fail] = useState('')
+      const [result, show] = useState(null)
+      const [ime, composing] = useState(false)
+      const root = useRef(null), ignored = useRef(-1), seen = useRef(null)
+      const { draft, draftRev, phase } = input
+      const plain = phase === 'plain' && !input.occurrences.length && !input.attachmentIds.length && !input.queue?.length
+      const done = pair?.done ?? -1
+      useEffect(() => {
+        if (!config || (!open && !config.enabled)) return
+        const abort = new AbortController()
+        const rounds = config.enabled ? pair?.rounds ?? [] : []
+        call('memory', { rounds }, abort.signal).then(value => {
+          if (!abort.signal.aborted) setStats(value)
+        }, e => { if (!abort.signal.aborted) setStats({error:e.message}) })
+        return () => abort.abort()
+      }, [config, done, open])
+      useEffect(() => {
+        const abort = new AbortController()
+        visible.add(root)
+        const sync = e => { update(e.detail); fail(''); ignored.current = -1; seen.current = null }
+        channel.addEventListener('change', sync)
+        call('settings', {}, abort.signal).then(c => { if (!abort.signal.aborted) update(c) }, e => { if (!abort.signal.aborted) fail(e.message) })
+        const start = e => { if (e.target.isContentEditable) composing(true) }
+        const end = () => composing(false)
+        document.addEventListener('compositionstart', start, true)
+        document.addEventListener('compositionend', end, true)
+        return () => {
+          visible.delete(root); abort.abort(); channel.removeEventListener('change', sync)
+          document.removeEventListener('compositionstart', start, true)
+          document.removeEventListener('compositionend', end, true)
+        }
+      }, [reload])
+      useEffect(() => {
+        show(null)
+        if (draft) seen.current = null
+        if (open) { seen.current = null; return }
+        if (running) seen.current = null
+        if (!config?.enabled || !plain || ime || running || ignored.current === draftRev) return
+        const mode = draft ? 'inline' : 'next'
+        if (!config[mode]) return
+        if (draft && (/^\s*[/@]/.test(draft) || /(^|\s)@\S*$/.test(draft))) return
+        const emptyKey = `${config.baseUrl}|${config.route}|${done >= 0 ? `turn:${done}` : 'opening'}`
+        if (!draft && seen.current === emptyKey) return
+        const abort = new AbortController()
+        const timer = setTimeout(async () => {
+          if (document.hidden || !root.current?.getClientRects().length) return
+          const span = actions.captureInsertion()
+          if (span.start !== draft.length || span.end !== draft.length || span.draftRev !== draftRev) return
+          const current = { span, mode, done, draftRev }
+          show({ ...current, busy:true })
+          try {
+            const rounds = pair?.rounds ?? []
+            const { text } = await call('predict', { mode, draft:draft.slice(-1500), rounds, baseUrl:config.baseUrl, route:config.route, language:navigator.language }, abort.signal)
+            if (!abort.signal.aborted) {
+              if (!draft) seen.current = emptyKey
+              show(text ? { ...current, text } : null)
+            }
+          } catch (e) { if (!abort.signal.aborted) show({ ...current, error:e.message }) }
+        }, draft ? config.delay : 120)
+        return () => { clearTimeout(timer); abort.abort() }
+      }, [config, open, plain, ime, running, draftRev, draft, done, actions, attempt])
+      const live = result?.draftRev === draftRev && result.done === done && !open && !ime && !running && plain ? result : null
+      function accept() {
+        const now = actions.captureInsertion()
+        if (now.start !== draft.length || now.end !== draft.length || now.draftRev !== draftRev) { show(null); return false }
+        if (!actions.insertText(live.text, live.span)) return false
+        ignored.current = draftRev + 1; show(null); return true
+      }
+      function dismiss() { ignored.current = draftRev; show(null) }
+      useEffect(() => {
+        if (!live?.text) return
+        function key(e) {
+          if (e.defaultPrevented || e.isComposing || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || !['Tab','Escape'].includes(e.key)) return
+          if (e.target !== document.activeElement || e.target !== singleEditor(root) || e.target.getAttribute('aria-expanded') === 'true') return
+          if (e.target.innerText.trim() !== draft.trim()) return
+          if (e.key === 'Escape') dismiss()
+          else if (!accept()) return
+          e.preventDefault(); e.stopPropagation()
+        }
+        document.addEventListener('keydown', key, true)
+        return () => document.removeEventListener('keydown', key, true)
+      }, [live])
+      return h('div', { className:'pp-root', ref:root }, h('style', null, styles),
+        h('div', { className:'pp-line' },
+          h('button', { type:'button', className:'pp-toggle', title:config?.route ? JSON.parse(config.route).join(' / ') : config?.model, 'aria-expanded':open, onClick:() => {
+            if (config) { ignored.current = -1; seen.current = null; toggle(!open) } else { fail(''); refresh(reload+1) }
+          } }, '✦ ', t(config ? config.enabled ? 'on' : 'off' : problem ? 'retry' : 'loading')),
+          problem && h('span', { role:'alert' }, problem),
+          live?.busy && h('span', { role:'status' }, t('thinking')),
+          live?.error && h('span', { role:'alert' }, live.error),
+          live?.error && h('button', { type:'button', onClick:() => { seen.current = null; ignored.current = -1; retry(attempt+1) } }, t('retry')),
+          live?.text && h('button', { type:'button', className:'pp-hint', title:t('accept'), onMouseDown:e => e.preventDefault(), onClick:accept }, t(live.mode === 'inline' ? 'hintInline' : 'hintNext'), ' · ', live.text, singleEditor(root) && h('kbd', null, 'Tab')),
+          (live?.text || live?.error) && h('button', { type:'button', title:t('dismiss'), 'aria-label':t('dismiss'), onClick:dismiss }, '×')),
+        open && h(Settings, { config, call, t, stats, setStats, close:() => toggle(false) }))
+    }
+    return {
+      inject:['slots','locale','connection'],
+      apply(ctx) {
+        const ns = 'promptPilot'
+        ctx.effect(() => ctx.locale.register(ns, {
+          zh:{ privacy:'个性化预测默认开启，无需额外确认。启用预测后，自动从打开的会话学习你已发送的用词；跨会话只保存加权统计，不另存完整聊天。预测时向所选模型提供习惯统计和当前会话最近 3 轮节选（每轮提问最多 140 字、回答最多 220 字）。关闭预测会停止学习，清除记忆可重置统计。', words:'常用词：', tone:'语气和表达：', length:'平均字数（截取后）：', learning:'暂无统计。启用预测后会自动学习，重复出现的表达会显示在这里。', forget:'清除记忆', confirmForget:'清除所有会话的预测统计并忽略此前的对话节选？不会删除原聊天记录。', source:'预测模型 · DSH 模型列表', custom:'自定义 API', refresh:'刷新列表', fetching:'加载模型中…', missing:'不可用', loadError:'无法读取 DSH 模型，请重试', partial:'以下提供方加载失败：', empty:'暂无可选模型，请先在 DSH 中配置模型或使用自定义 API。', reuse:'选择 DSH 模型可直接使用对应插件的登录或密钥，不会更改聊天模型。', modelNotice:'所有会话共用此设置。续写、空输入预测和追问会将草稿、最近 3 轮节选及习惯统计发送给所选模型，可能消耗额度或产生费用。Tab 填入，Esc 忽略，不自动发送。', on:'预测设置 · 已开', off:'预测设置 · 已关', retry:'重新加载', loading:'预测设置…', thinking:'预测中…', hintInline:'续写', hintNext:'建议', accept:'填入草稿，不会发送', dismiss:'忽略 (Esc)', url:'API 地址（兼容 Chat Completions）', model:'模型名称', keep:'已保存，留空保留', key:'本机服务可留空', delay:'输入停顿（200–3000 毫秒）', enable:'启用预测', inline:'输入续写', next:'空输入与追问建议', clear:'删除密钥', notice:'设置对当前配置的所有会话生效。预测会将未提交的草稿、最近 3 轮节选及习惯统计发送至上述接口，可能产生费用。Tab 填入，Esc 忽略，不自动发送。', save:'保存', saving:'保存中…', cancel:'取消', choose:'请选择至少一种预测方式' },
+          en:{ privacy:'Personalized predictions are on by default; no separate opt-in is needed. With predictions enabled, Prompt pilot learns from sent prompts in opened sessions. Only weighted statistics persist across chats. Predictions send these plus up to three recent excerpts (140 user + 220 assistant characters each) to the chosen model. Disabling predictions stops learning; clearing memory resets statistics.', words:'Frequent words: ', tone:'Tone: ', length:'Mean excerpt length: ', learning:'No statistics yet. Learning starts automatically once predictions are enabled.', forget:'Clear memory', confirmForget:'Clear prediction statistics across sessions and ignore prior excerpts? Original chats remain intact.', source:'Prediction model · DSH catalog', custom:'Custom API', refresh:'Refresh models', fetching:'Loading models…', missing:'Unavailable', loadError:'Cannot load DSH models. Try again.', partial:'Could not load: ', empty:'No models available. Configure a DSH model or use a custom API.', reuse:'DSH models reuse the provider’s credentials without changing the chat model.', modelNotice:'Applies to all sessions. Completions, empty-input suggestions and follow-ups send the draft, up to three recent excerpts and habit statistics to the selected model. Quotas and charges may apply. Tab inserts, Esc dismisses. Never auto-sends.', on:'Predictions on', off:'Set up predictions · Off', retry:'Retry', loading:'Loading…', thinking:'Predicting…', hintInline:'Completion', hintNext:'Suggestion', accept:'Insert without sending', dismiss:'Dismiss (Esc)', url:'API base URL (Chat Completions)', model:'Model ID', keep:'Saved · leave blank to keep', key:'Optional for local servers', delay:'Typing delay (200–3000 ms)', enable:'Enable predictions', inline:'Complete drafts', next:'Empty-input and follow-up suggestions', clear:'Remove key', notice:'Applies to all sessions in this profile. Predictions send unsent draft text, up to three recent excerpts and habit statistics to this API. Charges may apply. Tab inserts, Esc dismisses. Never auto-sends.', save:'Save', saving:'Saving…', cancel:'Cancel', choose:'Choose at least one mode' }
+        }))
+        const t = ctx.locale.bind(ns)
+        async function call(method, payload, signal = new AbortController().signal) {
+          const result = await ctx.connection.rpc.call('/prompt-pilot', method, payload, signal)
+          if (!result.ok) throw new Error(result.error.message)
+          return result.value
+        }
+        const slot = 'conversation.input.dock'
+        ctx.slots.inject(slot, () => ctx.slots.register({ name:slot, id:'prompt-pilot', order:10, locale:ns }, props =>
+          props.input && props.inputActions ? h(Pilot, { ...props, key:props.sessionId, t, call }) : null))
+      }
+    }
+  }
+})
