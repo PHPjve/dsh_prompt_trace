@@ -8,7 +8,7 @@ window.__ModuleLoader__.load({
 .pp-root{font-size:13px;line-height:1.5;padding:3px 8px;min-width:0;overflow-wrap:anywhere}
 .pp-root button,.pp-form input{color:inherit;background:transparent;font:inherit;border:1px solid color-mix(in srgb,currentColor 20%,transparent);padding:4px 8px;border-radius:8px;min-width:0}
 .pp-root button{cursor:pointer;border-color:transparent}.pp-root button:hover,.pp-root button:focus-visible,.pp-root .pp-save{background:color-mix(in srgb,currentColor 9%,transparent)}
-.pp-root .pp-hint{flex:1;text-align:left;white-space:pre-wrap;opacity:.8}.pp-root .pp-toggle{opacity:.75;white-space:nowrap}
+.pp-root .pp-hint,.pp-root .pp-accept{white-space:nowrap;opacity:.8}.pp-root .pp-toggle{opacity:.75;white-space:nowrap}
 .pp-root .pp-manual{margin-inline-start:auto;white-space:nowrap;border-color:color-mix(in srgb,currentColor 20%,transparent);background:color-mix(in srgb,currentColor 5%,transparent)}
 .pp-root kbd{border:1px solid currentColor;border-radius:4px;padding:0 3px;font-size:11px;margin-inline-start:6px}
 .pp-form{display:grid;gap:10px;padding:8px;max-height:40vh;overflow:auto}.pp-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:8px}
@@ -19,6 +19,71 @@ window.__ModuleLoader__.load({
       const editors = [...document.querySelectorAll('[contenteditable="true"][data-lexical-editor]')].filter(x => x.getClientRects().length)
       if (editors.length !== 1 || !root.current?.getClientRects().length) return null
       return [...visible].filter(x => x.current?.getClientRects().length).length === 1 ? editors[0] : null
+    }
+    const ghostTypography = [
+      'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontVariant', 'fontStretch', 'fontKerning',
+      'fontFeatureSettings', 'fontOpticalSizing', 'fontVariationSettings', 'lineHeight', 'letterSpacing',
+      'wordSpacing', 'textTransform', 'textIndent', 'textAlign', 'textAlignLast', 'direction', 'unicodeBidi',
+      'whiteSpace', 'wordBreak', 'overflowWrap', 'tabSize', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+    ]
+    // The composer is a Lexical contenteditable, so the grey preview rides inside its relative grow box.
+    function mountGhost(root, draft, suffix) {
+      const editor = singleEditor(root)
+      const grow = editor?.parentElement
+      if (!editor || !grow) return
+      const computed = window.getComputedStyle(editor)
+      const ghost = document.createElement('div')
+      ghost.dataset.promptPilotGhost = 'true'
+      ghost.setAttribute('aria-hidden', 'true')
+      Object.assign(ghost.style, {
+        position:'absolute', top:'0', left:'0', width:'100%', height:'auto', boxSizing:'border-box', margin:'0',
+        border:'none', background:'transparent', overflow:'visible', pointerEvents:'none', userSelect:'none', zIndex:'1',
+        color:'transparent', whiteSpace:'pre-wrap', wordBreak:'break-word', overflowWrap:'anywhere',
+      })
+      for (const property of ghostTypography) ghost.style[property] = computed[property]
+      if (draft) {
+        const typed = document.createElement('span')
+        typed.style.color = 'transparent'
+        typed.textContent = draft
+        ghost.append(typed)
+      }
+      const hint = document.createElement('span')
+      hint.style.color = 'var(--dsw-alias-label-caption)'
+      hint.textContent = suffix
+      ghost.append(hint)
+      let hiddenPlaceholder = null, priorVisibility = ''
+      const hidePlaceholder = () => {
+        const current = grow.querySelector('[data-composer-placeholder]')
+        if (current === hiddenPlaceholder) return
+        if (hiddenPlaceholder) hiddenPlaceholder.style.visibility = priorVisibility
+        hiddenPlaceholder = current
+        if (current) { priorVisibility = current.style.visibility; current.style.visibility = 'hidden' }
+      }
+      hidePlaceholder()
+      const priorMinHeight = grow.style.minHeight
+      grow.append(ghost)
+      let disposed = false
+      const measure = () => {
+        if (disposed || !ghost.isConnected) return
+        grow.style.minHeight = `${Math.max(editor.offsetHeight, ghost.offsetHeight)}px`
+      }
+      measure()
+      const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
+      observer?.observe(editor)
+      observer?.observe(ghost)
+      const placeholderWatch = new MutationObserver(() => { hidePlaceholder(); measure() })
+      placeholderWatch.observe(grow, { childList:true })
+      window.addEventListener('resize', measure)
+      document.fonts?.ready.then(measure, () => {})
+      return () => {
+        disposed = true
+        observer?.disconnect()
+        placeholderWatch.disconnect()
+        window.removeEventListener('resize', measure)
+        ghost.remove()
+        if (hiddenPlaceholder) hiddenPlaceholder.style.visibility = priorVisibility
+        grow.style.minHeight = priorMinHeight
+      }
     }
     const channel = new EventTarget()
     function Settings({ config, call, t, close, stats, setStats, workspace }) {
@@ -186,6 +251,10 @@ window.__ModuleLoader__.load({
         return () => { clearTimeout(timer); abort.abort() }
       }, [config, open, plain, ime, running, draftRev, draft, done, actions, attempt, workspaceId, workspaceName])
       const live = result?.draftRev === draftRev && result.done === done && !open && !ime && !running && plain ? result : null
+      useEffect(() => {
+        if (!live?.text) return
+        return mountGhost(root, draft, live.text)
+      }, [live?.text, draft])
       const mention = /^\s*[/@]/.test(draft) || /(^|\s)@\S*$/.test(draft)
       const canManual = Boolean(config?.enabled && config.inline && draft.trim() && plain && !ime && !running && !open && !mention)
       function requestInline() {
@@ -224,7 +293,7 @@ window.__ModuleLoader__.load({
           live?.busy && h('span', { role:'status' }, t('thinking')),
           live?.error && h('span', { role:'alert' }, live.error),
           live?.error && h('button', { type:'button', onClick:() => { forceInline.current = live.mode === 'inline'; seen.current = null; ignored.current = -1; retry(attempt+1) } }, t('retry')),
-          live?.text && h('button', { type:'button', className:'pp-hint', title:t('accept'), onMouseDown:e => e.preventDefault(), onClick:accept }, t(live.mode === 'inline' ? 'hintInline' : 'hintNext'), ' · ', live.text, singleEditor(root) && h('kbd', null, 'Tab')),
+          live?.text && h('button', { type:'button', className:'pp-accept', title:t('accept'), 'aria-label':`${t('accept')}: ${live.text}`, onMouseDown:e => e.preventDefault(), onClick:accept }, t(live.mode === 'inline' ? 'hintInline' : 'hintNext'), ' · ', h('kbd', null, 'Tab')),
           !live && canManual && h('button', { type:'button', className:'pp-manual', title:t('manualTitle'), onMouseDown:e => e.preventDefault(), onClick:requestInline }, t('manual')),
           (live?.text || live?.error) && h('button', { type:'button', title:t('dismiss'), 'aria-label':t('dismiss'), onClick:dismiss }, '×')),
         open && h(Settings, { config, call, t, stats, setStats, workspace, close:() => toggle(false) }))

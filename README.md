@@ -16,14 +16,15 @@
 
 ## 功能
 
-DSH-PromptTrace 在聊天输入框上方显示可以直接填入的提示词建议，让 DSH 不只是等待你完整输入，也能沿着你的用词、语气和上下文往下猜。
+DSH-PromptTrace 把预测出的提示词以**灰色幽灵文字直接显示在聊天输入框里**：空输入时作为占位预览出现，已有草稿时作为灰色续写后缀接在后面。它让 DSH 不只是等待你完整输入，也能沿着你的用词、语气和上下文往下猜。
 
 | 能力 | 使用体验 |
 |---|---|
 | **空输入预测** | 输入框为空时就预测完整提示词。刚打开聊天、回答结束、清空输入框或保存设置后，都会尝试给出建议。没有历史时按界面语言生成通用开场；有习惯统计时优先用你的常用表达。 |
-| **输入续写（默认手动）** | 输入过程中默认不请求模型。需要续写时点击输入框上方的「✦ 续写」，把未完成的草稿补成完整、具体、可执行的提示词。建议显示在聊天框上方，不会改动原编辑器。 |
+| **输入续写（默认手动）** | 输入过程中默认不请求模型。需要续写时点击输入框上方的「✦ 续写」，把未完成的草稿补成完整、具体、可执行的提示词；灰色后缀直接接在输入框中的草稿后面，不会改动原编辑器里的文字。 |
 | **可选自动续写** | 在设置中开启「输入时自动续写」后，才会在较长的输入停顿后自动请求。此选项默认关闭，不影响空输入自动预测。 |
-| **一键填入** | 点击建议或按 `Tab` 填入草稿；按 `Esc` 或点 `×` 忽略。**只填入，不会自动发送。** |
+| **输入框内灰字显示** | 建议不再放在输入框外作为正文，而是以主题的灰色提示文字覆盖在输入框内；空输入时暂时替代占位提示，多行建议会撑高输入区并跟随滚动。灰色预览不进入原编辑器内容也不可被选中复制。 |
+| **一键填入** | 按 `Tab` 或点击输入框上方小型「续写 / 建议 · Tab」填入草稿；按 `Esc` 或点 `×` 忽略。**只填入，不会自动发送。** |
 | **更完整的输出** | 提示词要求生成完整句子或短段落，通常为 30–160 个中文字符或 15–60 个英文词；单条建议最多生成 **300 个字符**，上游输出上限为 **768 tokens**。不再只取第一行或截断在 180 字。实际长度取决于所选模型。 |
 | **默认个性化** | 开启预测后自动学习，不需要另开「个性化记忆」开关。优先模仿你平时的用词、语气词、直接程度和常用表达。 |
 | **长期表达画像** | 缓慢更新典型句长、问句倾向、句末标点、礼貌表达、emoji 与中英混排习惯。它跨越很多条消息积累，不依靠最近几轮独自判断你的风格。 |
@@ -190,7 +191,7 @@ DSH 聊天框 / 会话投影
         ├─ memory.js：清洗 → 词频/语气 + 慢变 voice 指标 + 少量示例 → 工作区独立画像与共享画像（本地 JSON）
         │
         ▼
-client.js：输入框上方建议条 + 预测设置
+client.js：输入框内灰字层 + 顶部控制条 + 预测设置
         │  DSH RPC  /prompt-pilot
         ▼
 index.js（Host）
@@ -206,7 +207,7 @@ index.js（Host）
 | `index.js` | Host 插件入口：设置校验、工作区标识校验与提示范围、模型目录、预测请求、结果清洗、凭据与中断控制。 |
 | `context.js` | 注册 `promptPilotPair` 会话投影；只记录已完成问答并截成短节选。 |
 | `memory.js` | 清理敏感格式、提取用词与语气、慢变长期表达画像、三档短示例选取与轮换、全局与工作区双层统计、共享画像合并、旧版迁移、上限控制、本地 JSON 持久化、去重与分作用域清除。 |
-| `client.js` | Web 客户端：注册 `conversation.input.dock` 建议条、解析当前工作区、设置面板、模型下拉、`Tab`/`Esc` 交互、工作区统计、长期画像与示例展示和清除。 |
+| `client.js` | Web 客户端：注册 `conversation.input.dock` 控制条与设置面板、在 DSH 编辑器的相对定位容器内挂载/回收灰字预览层、处理占位文字、重排和滚动、解析当前工作区、模型下拉、`Tab`/`Esc` 交互、工作区统计、长期画像与示例展示和清除。 |
 | `locale/zh.json`、`locale/en.json` | 插件管理器显示的中英文标题与描述。 |
 | `icon.svg` | 项目图标。 |
 | `cordis.patch.yml` | DSH bundle 插入项。 |
@@ -244,11 +245,11 @@ node --test
 
 ## English overview
 
-**PromptTrace** is a personalized prompt-prediction plugin for DeepSeek Harness. It suggests complete prompts above the composer when the input is empty, and continues typed drafts only when you click **Continue**; automatic continuation while typing is an opt-in setting that is off by default. It learns your frequent words and tone from sent messages by default, keeping a workspace-specific profile per DSH workspace, a slow-moving long-term voice profile and up to three short style examples per workspace. Only up to three short recent exchanges, local statistics, style references and the workspace display name are sent to the model you choose. Use `Tab` or click to insert; `Esc` dismisses. Nothing is auto-sent. You can reuse DSH catalog models with their existing provider credentials or configure a custom OpenAI-compatible endpoint. Statistics and examples stay local and can be cleared per workspace or entirely from settings; prediction is disabled by default until you enable it.
+**PromptTrace** is a personalized prompt-prediction plugin for DeepSeek Harness. It previews suggestions as grey ghost text inside the composer: a full placeholder-style prompt for empty input, or a grey continuation suffix after a typed draft when you click **Continue**. Automatic continuation while typing is opt-in and off by default. It learns your frequent words and tone from sent messages, keeping a workspace-specific profile per DSH workspace, a slow-moving long-term voice profile and up to three short style examples per workspace. Only up to three short recent exchanges, local statistics, style references and the workspace display name are sent to the model you choose. Use `Tab`, or the small insert button above the composer, to accept; `Esc` dismisses. Nothing is auto-sent. You can reuse DSH catalog models with their existing provider credentials or configure a custom OpenAI-compatible endpoint. Statistics and examples stay local and can be cleared per workspace or entirely from settings; prediction is disabled by default until you enable it.
 
 ## 致谢与实现说明
 
-设计长期表达画像和风格示例时，参考了开源项目 [Mrmydon/dsh-guess](https://github.com/Mrmydon/dsh-guess) 的公开 README、许可证与实现结构，借鉴了「以用户本人声音写作」以及问句、句末标点、emoji、中英混排等写作风格指标的思路。PromptTrace 的存储模型、工作区双层画像、长期权重、示例轮换算法、RPC、界面、提示词和测试均为独立实现，没有复制该项目的提示词、客户端实现或大段代码；本项目不包含对 dsh-guess 贡献者的代码再分发。该参考项目使用 MIT 许可证，其版权与许可信息以其原仓库为准。
+设计长期表达画像、风格示例和输入框内灰字层时，参考了开源项目 [Mrmydon/dsh-guess](https://github.com/Mrmydon/dsh-guess) 的公开 README、许可证与实现结构，借鉴了「以用户本人声音写作」、问句 / 句末标点 / emoji / 中英混排等风格指标，以及在 Lexical 编辑器的相对容器内叠加灰字层、隐藏原生占位文字的通用技术思路。PromptTrace 的存储模型、工作区双层画像、长期权重、示例轮换算法、RPC、灰字层实现、界面、提示词和测试均为独立编写，没有复制该项目的提示词、客户端源码或大段代码；本项目不包含对 dsh-guess 贡献者的代码再分发。该参考项目使用 MIT 许可证，其版权与许可信息以其原仓库为准。
 
 ## License
 
