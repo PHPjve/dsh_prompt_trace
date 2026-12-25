@@ -111,13 +111,14 @@ test('personalization is always on for both modes and can be cleared', async t =
   assert.deepEqual(JSON.parse(calls.at(-1).body.messages[1].content).context,[])
 })
 
-test('empty composer predicts a full, useful prompt and long output is not cut at 180 chars', async t => {
+test('empty composer predicts a full, useful prompt and caps long output at 300 characters', async t => {
   let s=empty()
-  const long='请帮我检查这个项目的全部代码，找出潜在的逻辑错误和边界问题，并直接修复；完成后补充对应的自动化测试，最后说明修改了哪些文件。'.repeat(3)
+  const long='请帮我检查这个项目的全部代码，找出潜在的逻辑错误和边界问题，并直接修复；完成后补充对应的自动化测试，最后说明修改了哪些文件。'.repeat(6)
   const {call,calls}=await fixture(t,()=>answer(long),undefined,async (r,clear)=>s=clear?empty(Date.now()):learn(s,r))
   await call('save',grant)
   const result=await call('predict',{mode:'next',baseUrl,draft:'',rounds:samples,language:'zh-CN'})
-  assert.equal(result.value.text,Array.from(long).slice(0,600).join(''))
+  assert.equal(result.value.text,Array.from(long).slice(0,300).join(''))
+  assert.equal(Array.from(result.value.text).length,300)
   assert.ok(result.value.text.length>180)
   assert.equal(calls[0].body.max_tokens,768)
   const data=JSON.parse(calls[0].body.messages[1].content)
@@ -126,6 +127,7 @@ test('empty composer predicts a full, useful prompt and long output is not cut a
   assert.ok(data.habits.words.includes('插件'))
   assert.match(calls[0].body.messages[0].content,/input box is empty/)
   assert.match(calls[0].body.messages[0].content,/30–160/)
+  assert.match(calls[0].body.messages[0].content,/Never exceed 300 characters/)
 })
 
 test('empty composer still predicts without history; empty inline drafts do not call upstream', async t => {
