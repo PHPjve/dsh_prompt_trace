@@ -16,7 +16,13 @@ export function recent(rounds, after = 0) {
     .map(r => ({ time:r.time, user:clean(r.user).slice(0,140), answer:clean(r.answer).slice(-220) }))
 }
 
-export const empty = (cutoff = 0) => ({ cutoff, seen:[], count:0, length:0, words:[], tone:[] })
+const VOICE_WEIGHT_MAX = 200
+const VOICE_REPLACE_EVERY = 12
+export const emptyVoice = () => ({
+  samples:0, phase:0, averageChars:0, variationChars:0, questionRate:0, endPunctRate:0,
+  emojiRate:0, mixedRate:0, politeRate:0, exemplars:[],
+})
+export const empty = (cutoff = 0) => ({ cutoff, seen:[], count:0, length:0, words:[], tone:[], voice:emptyVoice() })
 export const MAX_WORKSPACES = 100
 
 function hash(text) {
@@ -25,12 +31,26 @@ function hash(text) {
   return (value >>> 0).toString(36)
 }
 
+function normalizeVoice(voice) {
+  const numeric = ['samples','phase','averageChars','variationChars','questionRate','endPunctRate','emojiRate','mixedRate','politeRate']
+  if (voice && typeof voice === 'object' && numeric.every(key => Number.isFinite(voice[key]))
+    && Array.isArray(voice.exemplars)) return voice
+  const base = emptyVoice()
+  if (!voice || typeof voice !== 'object') return base
+  const exemplars = Array.isArray(voice.exemplars)
+    ? voice.exemplars.filter(item => item && Number.isInteger(item.bucket) && item.bucket >= 0 && item.bucket <= 2 && typeof item.text === 'string' && item.text)
+      .slice(0, 3) : []
+  return { ...base, ...voice, exemplars }
+}
+
 function normalize(state) {
   if (!state || typeof state !== 'object') return empty()
+  const voice = normalizeVoice(state.voice)
   if (Array.isArray(state.seen) && Array.isArray(state.words) && Array.isArray(state.tone)
-    && Number.isFinite(state.cutoff) && Number.isFinite(state.count) && Number.isFinite(state.length)) return state
+    && Number.isFinite(state.cutoff) && Number.isFinite(state.count) && Number.isFinite(state.length)
+    && voice === state.voice) return state
   return { cutoff:state.cutoff ?? 0, seen:Array.isArray(state.seen) ? state.seen : [], count:state.count ?? 0,
-    length:state.length ?? 0, words:Array.isArray(state.words) ? state.words : [], tone:Array.isArray(state.tone) ? state.tone : [] }
+    length:state.length ?? 0, words:Array.isArray(state.words) ? state.words : [], tone:Array.isArray(state.tone) ? state.tone : [], voice }
 }
 
 export function initialRecord() {
@@ -94,6 +114,37 @@ function rank(previous, tokens, limit) {
   return [...scores].filter(([,v]) => v >= 0.15).sort((a,b) => b[1]-a[1]).slice(0,limit)
 }
 
+/** Stable voice uses a long memory window; exemplars rotate rarely and cover short / medium / long prompts. */
+function learnVoice(voice, text, tone) {
+  const current = normalizeVoice(voice)
+  const samples = Math.min(current.samples + 1, VOICE_WEIGHT_MAX)
+  const length = Array.from(text).length
+  const averageChars = current.averageChars + (length - current.averageChars) / samples
+  const variationChars = current.variationChars + (Math.abs(length - averageChars) - current.variationChars) / samples
+  const rate = (previous, flag) => previous + ((flag ? 1 : 0) - previous) / samples
+  const lower = text.toLowerCase()
+  const phase = (current.phase + 1) % VOICE_REPLACE_EVERY
+  const bucket = length <= 12 ? 0 : length <= 40 ? 1 : 2
+  const candidate = Array.from(text).slice(0, 120).join('')
+  let exemplars = current.exemplars
+  if (text.length >= 2 && !exemplars.some(item => item.text === candidate)) {
+    if (!exemplars.some(item => item.bucket === bucket)) {
+      exemplars = [...exemplars, { bucket, text:candidate }].sort((a, b) => a.bucket - b.bucket)
+    } else if (phase === 0) {
+      exemplars = exemplars.map(item => item.bucket === bucket ? { bucket, text:candidate } : item)
+    }
+  }
+  return {
+    samples, phase, averageChars, variationChars,
+    questionRate:rate(current.questionRate, /[?？]|(?:吗|么|嘛|呢)[。.!！?？~～…]*$/.test(text)),
+    endPunctRate:rate(current.endPunctRate, /[。.!！?？…~～]$/.test(text)),
+    emojiRate:rate(current.emojiRate, /\p{Extended_Pictographic}/u.test(text)),
+    mixedRate:rate(current.mixedRate, /\p{Script=Han}/u.test(text) && /[a-z]/i.test(text)),
+    politeRate:rate(current.politeRate, tone.length > 0),
+    exemplars,
+  }
+}
+
 export function learn(state, rounds) {
   state = normalize(state)
   const seen = new Set(state.seen)
@@ -112,7 +163,8 @@ export function learn(state, rounds) {
     const count = Math.min(next.count + 1, 20)
     next = { cutoff:state.cutoff, seen:[...seen].slice(-32), count,
       length:next.length + (user.length - next.length) / count,
-      words:rank(next.words, tokens, 48), tone:rank(next.tone, tone, 20) }
+      words:rank(next.words, tokens, 48), tone:rank(next.tone, tone, 20),
+      voice:learnVoice(next.voice, user, tone) }
   }
   return changed ? next : state
 }
@@ -123,12 +175,40 @@ export function profile(state) {
   return { words:top(current.words,8), tone:top(current.tone,6), typicalChars:Math.round(current.length) }
 }
 
+const round3 = value => Math.round(value * 1000) / 1000
+
+/** Aggregate slow-moving voice metrics by sample weight; current workspace exemplars are preferred. */
+function mergeVoice(states, preferredState) {
+  const active = states.filter(state => state.voice && state.voice.samples > 0)
+  if (!active.length) return null
+  const weight = active.reduce((sum, state) => sum + state.voice.samples, 0)
+  const average = key => active.reduce((sum, state) => sum + state.voice[key] * state.voice.samples, 0) / weight
+  const exemplars = new Map()
+  const consider = item => {
+    if (item && !exemplars.has(item.bucket)) exemplars.set(item.bucket, item.text)
+  }
+  if (preferredState?.voice?.samples > 0) preferredState.voice.exemplars.forEach(consider)
+  for (const state of [...active].sort((a, b) => b.voice.samples - a.voice.samples)) {
+    state.voice.exemplars.forEach(consider)
+  }
+  return {
+    averageChars:Math.round(average('averageChars')),
+    variationChars:Math.round(average('variationChars')),
+    questionRate:round3(average('questionRate')),
+    endPunctRate:round3(average('endPunctRate')),
+    emojiRate:round3(average('emojiRate')),
+    mixedRate:round3(average('mixedRate')),
+    politeRate:round3(average('politeRate')),
+    exemplars:[...exemplars].sort((a, b) => a[0] - b[0]).map(([, text]) => text),
+  }
+}
+
 /** Shared habits are derived from active workspace statistics, not transcripts. */
 function sharedMetrics(record) {
   const active = Object.values(record.workspaces).filter(state => state.count > 0)
   if (!active.length) {
     const shared = profile(record.global)
-    return { ...shared, count:record.global.count }
+    return { ...shared, count:record.global.count, voice:mergeVoice([record.global]) }
   }
   const wordScores = new Map(), wordSpaces = new Map(), toneScores = new Map()
   let totalLength = 0, totalMessages = 0
@@ -147,7 +227,8 @@ function sharedMetrics(record) {
   const tone = [...toneScores]
     .filter(([, score]) => score > 1.05)
     .sort((a, b) => b[1] - a[1]).map(([term]) => term).slice(0, 6)
-  return { words, tone, typicalChars:totalMessages ? Math.round(totalLength / totalMessages) : 0, count:totalMessages }
+  return { words, tone, typicalChars:totalMessages ? Math.round(totalLength / totalMessages) : 0, count:totalMessages,
+    voice:mergeVoice(active) }
 }
 
 /** Workspace terms come first, shared habits only fill gaps; no transcript is stored. */
@@ -155,11 +236,11 @@ export function memoryView(record, workspaceId = '') {
   record = normalizeRecord(record)
   const shared = sharedMetrics(record)
   if (!workspaceId) {
-    return { words:shared.words, tone:shared.tone, typicalChars:shared.typicalChars, scope:'global', workspaceCount:0 }
+    return { words:shared.words, tone:shared.tone, typicalChars:shared.typicalChars, voice:shared.voice, scope:'global', workspaceCount:0 }
   }
   const state = record.workspaces[workspaceId]
   if (!state || state.count === 0) {
-    return { words:shared.words, tone:shared.tone, typicalChars:shared.typicalChars, scope:'shared', workspaceCount:0 }
+    return { words:shared.words, tone:shared.tone, typicalChars:shared.typicalChars, voice:shared.voice, scope:'shared', workspaceCount:0 }
   }
   const local = profile(state)
   const words = [...local.words, ...shared.words.filter(term => !local.words.includes(term))].slice(0, 8)
@@ -169,7 +250,8 @@ export function memoryView(record, workspaceId = '') {
     const sharedWeight = Math.min(shared.count, 20) * 0.4
     typicalChars = Math.round((state.length * state.count + shared.typicalChars * sharedWeight) / (state.count + sharedWeight))
   }
-  return { words, tone, typicalChars, scope:'workspace', workspaceCount:state.count }
+  const active = Object.values(record.workspaces).filter(item => item.count > 0)
+  return { words, tone, typicalChars, voice:mergeVoice(active, state) ?? shared.voice, scope:'workspace', workspaceCount:state.count }
 }
 
 export function observe(record, rounds, workspaceId = '') {
@@ -205,7 +287,8 @@ export function forget(record, { workspaceId = '', all = false } = {}, now = Dat
   if (!otherActive) return { schemaVersion:2, cutoff:now, global:empty(now), workspaces:{} }
   const entries = Object.entries(record.workspaces).filter(([id]) => id !== workspaceId)
   entries.push([workspaceId, empty(now)])
-  return { ...record, workspaces:Object.fromEntries(entries.slice(-MAX_WORKSPACES)) }
+  // The aggregate record is only a cold-start baseline; clear its residual data when a workspace is removed.
+  return { ...record, global:empty(now), workspaces:Object.fromEntries(entries.slice(-MAX_WORKSPACES)) }
 }
 
 /** In-memory facade used by tests and embedders; the persisted version mirrors this interface. */
